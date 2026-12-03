@@ -35,6 +35,15 @@ button:disabled{opacity:.5}
 .seg button{border:0;border-radius:0;min-height:30px;padding:3px 12px;font-size:13px}
 .seg button.on{background:var(--ok);color:#fff}
 .owner{font-size:12px;color:var(--muted);margin-left:4px}
+.search{display:flex;gap:6px;margin-top:8px}
+.search input{flex:1;font:inherit;padding:7px 10px;border:1px solid var(--line);border-radius:10px;min-width:0}
+.tagbar{display:flex;gap:6px;overflow-x:auto;margin-top:4px;padding:3px;-webkit-overflow-scrolling:touch}
+.tagbar:empty{display:none}
+.tag{display:inline-flex;align-items:center;border:0;border-radius:999px;padding:1px 9px;font-size:12px;line-height:20px;min-height:0;white-space:nowrap;color:#fff}
+.tag.on{outline:2px solid var(--ink);outline-offset:1px}
+.tags{display:flex;flex-wrap:wrap;gap:4px}
+.del{color:var(--bad)}
+mark{background:#fde68a;color:inherit;border-radius:3px}
 #msg{font-size:13px;color:var(--muted);min-height:18px;margin-top:4px}
 main{padding:10px 12px 90px;display:grid;gap:10px}
 .card{background:var(--card);border:1px solid var(--line);border-left:5px solid var(--ok);border-radius:12px;padding:10px 12px;display:grid;gap:6px}
@@ -74,6 +83,8 @@ label.pin{display:flex;gap:6px;align-items:center}
   <div class="row"><h1>📋 夾子園待辦</h1><span id="flag" class="flag">讀取中</span><button id="reload">↻</button></div>
   <div class="who"><span class="seg"><button id="vMine" class="on">我的</button><button id="vAll">全部</button></span><span id="me" style="flex:1"></span><button id="logout">登出</button></div>
   <div class="tabs"><button id="tOpen" class="on">待確認</button><button id="tDone">已結案（24 小時）</button><button id="unpinAll">解除我的置頂</button></div>
+  <div class="search"><input type="search" id="q" placeholder="🔍 搜尋標題、內容、單號、標籤" autocomplete="off" enterkeyhint="search"><button id="qx">清除</button></div>
+  <div class="tagbar" id="tagbar"></div>
   <div id="msg"></div>
 </header>
 <main id="list"><div class="empty">讀取中…</div></main>
@@ -102,6 +113,8 @@ label.pin{display:flex;gap:6px;align-items:center}
   <div class="tool"><span class="hint">🖼️ 圖片</span><label style="display:inline-flex;align-items:center;justify-content:center;border:1px dashed var(--muted);border-radius:8px;padding:6px 10px;cursor:pointer">＋ 加入照片<input type="file" id="pick" accept="image/*" multiple style="display:none"></label><span class="hint">也可以在內容框直接貼上複製的圖片</span></div>
   <div class="imgs" id="edImgs"></div>
   <div class="tool"><span class="hint">👤 負責人</span><select id="own"></select></div>
+  <div class="tool"><span class="hint">🏷️ 標籤</span><input type="text" id="tg" placeholder="例如：急件, 東區, 叫貨（用逗號分開）" style="flex:1;min-width:0;font:inherit;padding:7px 10px;border:1px solid var(--line);border-radius:10px"></div>
+  <div class="tags" id="tgPick"></div>
   <label class="pin" id="pinRow"><input type="checkbox" id="pin" checked> 置頂</label>
 </div></div>
 <div id="viewer"><img id="vImg" alt=""><div class="hint">長按圖片可以儲存或拷貝；點旁邊關閉</div></div>
@@ -138,7 +151,8 @@ var CALLS = {                                     // 畫面上的動作 → 試�
   apiEdit: function (req) { return ['app_edit', req]; },
   apiRemind: function (id, time, repeat) { return ['app_remind', { id: id, time: time, repeat: repeat }]; },
   apiAddImage: function (id, mime, data) { return ['app_add_image', { id: id, mime: mime, data: data }]; },
-  apiDelImage: function (id, g) { return ['app_del_image', { id: id, image_id: g }]; }
+  apiDelImage: function (id, g) { return ['app_del_image', { id: id, image_id: g }]; },
+  apiDelete: function (id) { return ['app_delete', { id: id }]; }
 };
 function run(fn, args, ok) {
   if (!KEY || !ME) { askKey(''); return; }
@@ -179,6 +193,43 @@ function setMine(v) {
 $('vMine').onclick = function () { setMine(true); };
 $('vAll').onclick = function () { setMine(false); };
 function visible(x) { return !MINE || !x['負責人'] || x['負責人'] === ME; }
+
+// ---- 標籤、搜尋 ----
+var Q = '';
+try { Q = sessionStorage.getItem('todoQ') || ''; } catch (e) {}
+var TAG_COLORS = ['#0f7b5f', '#1d4ed8', '#b45309', '#be185d', '#7e22ce', '#0e7490', '#4d7c0f', '#b91c1c', '#475569', '#a16207'];
+function tagsOf(it) { return String(it && it['標籤'] || '').split(',').filter(Boolean); }
+function tagColor(t) { var h = 0; for (var i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) >>> 0; return TAG_COLORS[h % TAG_COLORS.length]; }
+function tagChip(t, on) { return '<button class="tag' + (on ? ' on' : '') + '" data-act="tag" data-tag="' + esc(t) + '" style="background:' + tagColor(t) + '">#' + esc(t) + '</button>'; }
+function allTags() {
+  var c = {};
+  ITEMS.filter(visible).forEach(function (it) { tagsOf(it).forEach(function (t) { c[t] = (c[t] || 0) + 1; }); });
+  return Object.keys(c).sort(function (a, b) { return c[b] - c[a] || (a < b ? -1 : 1); });
+}
+/** 關鍵字（空白分開＝都要符合）；「#標籤」＝一定要有這個標籤 */
+function matchQ(it) {
+  var words = Q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  var tags = tagsOf(it).map(function (t) { return t.toLowerCase(); });
+  var hay = [it['標題'], it['內容'], it['單號'], it['負責人'], tags.join(' ')].join('\n').toLowerCase();
+  return words.every(function (w) {
+    if (w.charAt(0) === '#' || w.charAt(0) === '＃') { w = w.slice(1); return !w || tags.indexOf(w) >= 0; }
+    return hay.indexOf(w) >= 0;
+  });
+}
+function setQ(v) {
+  Q = v; $('q').value = v;
+  try { sessionStorage.setItem('todoQ', v); } catch (e) {}
+  draw();
+}
+function toggleTag(t) {
+  var key = '#' + t.toLowerCase(), words = Q.trim().split(/\s+/).filter(Boolean);
+  var has = words.some(function (w) { return w.toLowerCase() === key; });
+  setQ((has ? words.filter(function (w) { return w.toLowerCase() !== key; }) : words.concat('#' + t)).join(' '));
+}
+$('q').value = Q;
+$('q').addEventListener('input', function () { Q = this.value; try { sessionStorage.setItem('todoQ', Q); } catch (e) {} draw(); });
+$('qx').onclick = function () { setQ(''); };
 
 // ---- 格式：存成 [{s,e,f,z,c,b,i,u}]（s、e＝第幾個字），和電腦小視窗共用 ----
 function parseRuns(raw) { try { var r = raw ? JSON.parse(raw) : []; return Array.isArray(r) ? r.filter(function (x) { return x && x.e > x.s; }) : []; } catch (e) { return []; } }
@@ -254,7 +305,9 @@ function serialize(root) {
 function draw() {
   $('me').textContent = ME ? '👤 ' + ME : '';
   $('vMine').className = MINE ? 'on' : ''; $('vAll').className = MINE ? '' : 'on';
-  var mine = ITEMS.filter(visible);
+  var activeTags = Q.toLowerCase().split(/\s+/).filter(function (w) { return /^[#＃]./.test(w); }).map(function (w) { return w.slice(1); });
+  $('tagbar').innerHTML = allTags().map(function (t) { return tagChip(t, activeTags.indexOf(t.toLowerCase()) >= 0); }).join('');
+  var mine = ITEMS.filter(visible).filter(matchQ);
   var open = mine.filter(function (x) { return x['狀態'] !== '已結案'; });
   var done = mine.filter(function (x) { return x['狀態'] === '已結案'; });
   var pinned = open.filter(function (x) { return x['置頂'] === '是'; }).length;
@@ -263,7 +316,7 @@ function draw() {
   $('tOpen').textContent = '待確認（' + open.length + '）';
   $('tDone').textContent = '已結案（' + done.length + '）';
   var list = VIEW === 'open' ? open : done;
-  if (!list.length) { $('list').innerHTML = '<div class="empty">' + (VIEW === 'open' ? '目前沒有待辦 👍' : '最近 24 小時沒有結案的') + '</div>'; return; }
+  if (!list.length) { $('list').innerHTML = '<div class="empty">' + (Q.trim() ? '沒有符合「' + esc(Q.trim()) + '」的待辦' : VIEW === 'open' ? '目前沒有待辦 👍' : '最近 24 小時沒有結案的') + '</div>'; return; }
   $('list').innerHTML = list.map(card).join('');
   showThumbs();
 }
@@ -309,13 +362,16 @@ function card(it) {
     : '<span class="remind' + (!isDone && it['提醒時間'] <= nowStr() ? ' due' : '') + '">⏰ ' + esc(String(it['提醒時間']).slice(5)) + '</span>';
   var imgs = isDone ? '' : imgIds(it).map(function (g) { return '<button class="th" data-act="view" data-img="' + esc(g) + '">讀取中</button>'; }).join('');
   var nos = String(it['單號'] || '').split('\n').filter(Boolean).map(function (n) { return '<span>' + esc(n) + '</span>'; }).join('');
-  var acts = isDone ? '' : '<div class="acts">' +
+  var delBtn = '<button class="del" data-act="del" data-id="' + esc(id) + '">🗑 刪除</button>';
+  var acts = isDone ? '<div class="acts">' + delBtn + '</div>' : '<div class="acts">' +
     '<button class="pri" data-act="close" data-id="' + esc(id) + '">✅ 確認結案</button>' +
     (it['置頂'] === '是' ? '<button data-act="unpin" data-id="' + esc(id) + '">📌 解除置頂</button>' : '<button data-act="pin" data-id="' + esc(id) + '">📌 置頂</button>') +
-    '<button data-act="edit" data-id="' + esc(id) + '">✏️ 編輯</button></div>';
+    '<button data-act="edit" data-id="' + esc(id) + '">✏️ 編輯</button>' + delBtn + '</div>';
+  var tg = tagsOf(it);
+  var tagsHtml = tg.length ? '<div class="tags">' + tg.map(function (t) { return tagChip(t, false); }).join('') + '</div>' : '';
   return '<div class="card ' + esc(isDone ? 'done' : it['等級']) + '">' +
     '<div class="meta"><span>' + esc(tag) + who + ' ' + rm + '</span><span>' + esc(String(it['更新時間'] || '').slice(5, 16)) + '</span></div>' +
-    '<div class="title">' + esc(it['標題']) + '</div>' + (nos ? '<div class="nos">' + nos + '</div>' : '') +
+    '<div class="title">' + esc(it['標題']) + '</div>' + tagsHtml + (nos ? '<div class="nos">' + nos + '</div>' : '') +
     (isDone ? '' : more + '<div class="body">' + shown + '</div>') + (imgs ? '<div class="imgs">' + imgs + '</div>' : '') + acts + '</div>';
 }
 /** 只顯示最後幾行：把前面切掉，格式位置一起往前移 */
@@ -335,6 +391,13 @@ document.addEventListener('click', function (e) {
   if (act === 'pin') return run('apiPin', [id, true], load);
   if (act === 'edit') return openEditor(find(id));
   if (act === 'view') return view(IMG[b.getAttribute('data-img')]);
+  if (act === 'tag') return toggleTag(b.getAttribute('data-tag'));
+  if (act === 'pick') { addTag(b.getAttribute('data-tag')); return; }
+  if (act === 'del') {
+    var t = find(id);
+    if (!confirm('確定要刪除這筆待辦嗎？\n\n「' + (t ? t['標題'] : '') + '」\n\n刪除後不會再顯示，也不會再提醒（資料仍保留在試算表，需要時可以救回）。')) return;
+    return run('apiDelete', [id], load);
+  }
   if (act === 'unnew') { NEW_IMGS.splice(Number(b.getAttribute('data-n')), 1); drawEdImgs(); return; }
   if (act === 'unold') { DEL_IMGS.push(b.getAttribute('data-img')); drawEdImgs(); return; }
 });
@@ -355,6 +418,8 @@ function openEditor(it) {
   if (cur && names.indexOf(cur) < 0) names.push(cur);
   $('own').innerHTML = '<option value="">👥 未指派（大家都看得到）</option>' + names.map(function (n) { return '<option>' + esc(n) + '</option>'; }).join('');
   $('own').value = cur;
+  $('tg').value = tagsOf(it).join(', ');
+  drawTagPick();
   $('rm').value = it && it['提醒時間'] ? String(it['提醒時間']).replace(/\//g, '-').replace(' ', 'T') : '';
   $('rmRep').value = it && it['重複'] || '';
   NEW_IMGS = []; DEL_IMGS = []; drawEdImgs();
@@ -416,6 +481,16 @@ function saveExtras(id, it, done) {
     run(st[0], st[1], function () { if (steps.length) msg('上傳中…（' + (total - steps.length) + '/' + total + '）'); next(); });
   })();
 }
+/** 編輯畫面：常用標籤一點就加上 */
+function curTags() { return $('tg').value.split(/[,，、;；]+/).map(function (t) { return t.replace(/^[#＃\s]+/, '').trim(); }).filter(Boolean); }
+function drawTagPick() {
+  var cur = curTags();
+  $('tgPick').innerHTML = allTags().filter(function (t) { return cur.indexOf(t) < 0; }).slice(0, 20).map(function (t) {
+    return '<button class="tag" data-act="pick" data-tag="' + esc(t) + '" style="background:' + tagColor(t) + '">＋' + esc(t) + '</button>';
+  }).join('');
+}
+function addTag(t) { var cur = curTags(); if (cur.indexOf(t) < 0) cur.push(t); $('tg').value = cur.join(', '); drawTagPick(); }
+$('tg').addEventListener('input', drawTagPick);
 $('cancel').onclick = closeEditor;
 $('sheet').addEventListener('click', function (e) { if (e.target.id === 'sheet') closeEditor(); });
 document.addEventListener('selectionchange', function () {
@@ -463,7 +538,7 @@ Array.prototype.forEach.call(document.querySelectorAll('[data-color]'), function
 $('anyColor').onchange = function () { exec('foreColor', this.value); };
 $('save').onclick = function () {
   var r = serialize($('ed'));
-  var req = { title: $('tt').value.trim() || '（未命名待辦）', text: r.text, format: JSON.stringify(r.runs), owner: $('own').value };
+  var req = { title: $('tt').value.trim() || '（未命名待辦）', text: r.text, format: JSON.stringify(r.runs), owner: $('own').value, tags: $('tg').value };
   $('save').disabled = true; $('save').textContent = '儲存中…';
   var it = EDIT, fin = function () { closeEditor(); load(); };
   if (it) { req.id = it['待辦ID']; run('apiEdit', [req], function () { saveExtras(req.id, it, fin); }); }

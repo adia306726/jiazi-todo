@@ -1,5 +1,5 @@
 // 待辦 App 的離線外殼：畫面檔案先上網拿最新的，沒網路才用存起來的；待辦資料一律即時向試算表拿，不存。
-var CACHE = 'jiazi-todo-v1';
+var CACHE = 'jiazi-todo-v2';
 var SHELL = ['./', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
 self.addEventListener('install', function (e) {
   e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(SHELL); }).then(function () { return self.skipWaiting(); }));
